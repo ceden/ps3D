@@ -19,7 +19,7 @@ subroutine omega2_vbc(kx,ky,kz,dx,dy,dz,f0,N0,dsqr,om2)
  if (Ksqr>0d0) then
    om2 = (N2_hat*k2+f2_hat*m2)/Ksqr
  else
-  om2=0
+  om2 = f2_hat   ! the barotropic horizontal mean flow is an inertial oscillation
  endif
 end subroutine omega2_vbc
 
@@ -86,6 +86,18 @@ subroutine vec_q_vbc(kx,ky,kz,dx,dy,dz,s,f0,N0,dsqr,qx,qy,qz,qb)
  if (s/=0d0 .and. om2 == 0d0) then
   qx=0d0;qy=0d0;qz=0d0;qb=0d0
  endif 
+ ! on the Nyquist lines kx = pi/dx or ky = pi/dy the averaging of the
+ ! Coriolis term vanishes (f2_hat = 0) and the vortical mode is the
+ ! non-divergent horizontal flow without b
+ if (s==0d0 .and. f2_hat==0d0 .and. kx**2+ky**2>0d0) then
+  qx =  exp(i*kx*dx/2)*2*sin(ky*dy/2)/dy
+  qy = -exp(i*ky*dy/2)*2*sin(kx*dx/2)/dx
+  qz = 0d0; qb = 0d0
+ endif
+ ! no waves without vertical structure between the rigid lids
+ if (s/=0d0 .and. kz**2==0d0 .and. kx**2+ky**2>0d0) then
+  qx=0d0;qy=0d0;qz=0d0;qb=0d0
+ endif
 end subroutine vec_q_vbc
 
 
@@ -93,7 +105,9 @@ subroutine vec_p_vbc(kx,ky,kz,dx,dy,dz,s,f0,N0,dsqr,px,py,pz,pb)
  implicit none
  real*8, intent(in) :: kx,ky,kz,dx,dy,dz,s,f0,N0,dsqr
  complex*16, intent(out) :: px,py,pz,pb
- real*8 :: p
+ real*8 :: p,f2_hat,k2,hat_epm,hat_ksqr
+ complex*16 :: px_nyq,py_nyq
+ complex*16,parameter :: i = cmplx(0.,1.,kind=8)
 
  call coeff_p_vbc(kx,ky,kz,dx,dy,dz,s,f0,N0,dsqr,p)
  call vec_q_vbc  (kx,ky,kz,dx,dy,dz,s,f0,N0,dsqr,px,py,pz,pb)
@@ -101,7 +115,35 @@ subroutine vec_p_vbc(kx,ky,kz,dx,dy,dz,s,f0,N0,dsqr,px,py,pz,pb)
  py = p*conjg(py)
  pz = p*conjg(pz)*dsqr
  pb = p*conjg(pb)/N0**2
+ ! vortical mode on the Nyquist lines (f2_hat = 0, the formula gives p = 0)
+ f2_hat = f0**2*hat_epm(kx,dx)*hat_epm(ky,dy)
+ if (s==0d0 .and. f2_hat==0d0 .and. kx**2+ky**2>0d0) then
+  k2 = hat_ksqr(kx,dx) + hat_ksqr(ky,dy)
+  px = px_nyq(kx,ky,dx,dy)/k2   ! conjg(qx)/k2
+  py = py_nyq(kx,ky,dx,dy)/k2   ! conjg(qy)/k2
+  pz = 0d0; pb = 0d0
+ endif
+ ! the horizontal mean flow, an inertial oscillation (the formula gives p = 0)
+ if (kx**2+ky**2==0d0) then
+  px = i*s/2d0; py = s**2/2d0; pz = 0d0; pb = 0d0
+ endif
 end subroutine vec_p_vbc
+
+function px_nyq(kx,ky,dx,dy)
+ implicit none
+ real*8, intent(in) :: kx,ky,dx,dy
+ complex*16 :: px_nyq
+ complex*16,parameter :: i = cmplx(0.,1.,kind=8)
+ px_nyq = conjg( exp(i*kx*dx/2)*2*sin(ky*dy/2)/dy )
+end function px_nyq
+
+function py_nyq(kx,ky,dx,dy)
+ implicit none
+ real*8, intent(in) :: kx,ky,dx,dy
+ complex*16 :: py_nyq
+ complex*16,parameter :: i = cmplx(0.,1.,kind=8)
+ py_nyq = conjg( -exp(i*ky*dy/2)*2*sin(kx*dx/2)/dx )
+end function py_nyq
 
 !---------------------------------------------------------------------------------
 ! eigenvectors and values for freely propagating waves

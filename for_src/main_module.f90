@@ -21,6 +21,8 @@ module main_module
   logical :: enable_diag_balance_chunks = .false.
   logical :: enable_diag_balance_filter = .false.
   integer :: diag_balance_filter_width  = 3 
+  logical :: enable_diag_balance_cut = .false.  ! wave modes slaved only for Ro u_rms |kz|/N0 < 1
+  real(real_type) :: diag_balance_kz_cut = -1.   ! the cut in kz, set by diag_balance_set_cut
   logical :: enable_diag_opt_balance    = .false.
   logical :: enable_diag_opt_time_ave   = .false.
   real(real_type)  :: opt_balance_period         = 1.

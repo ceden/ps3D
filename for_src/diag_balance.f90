@@ -91,6 +91,7 @@ subroutine diag_balance
  
  if (my_pe==0) print*,'entering balancing after Warn et al '
  call diag_balance_zero_order
+ call diag_balance_set_cut
  call diag_balance_first_order
  call diag_balance_second_order
  call diag_balance_third_order
@@ -110,14 +111,35 @@ subroutine diag_balance_zero_order
  use main_module
  use module_diag_balance
  implicit none
- integer :: i,j,k
- complex(real_type) :: qx,qy,qz,qb,px,py,pz,pb,g0
+ integer :: i,j,k,n
+ real(real_type) :: s
+ complex(real_type) :: qx,qy,qz,qb,px,py,pz,pb,g0,g
  complex(real_type),parameter  :: im = (0d0,1d0)
+ complex(real_type),allocatable :: RU(:,:,:),RV(:,:,:),RW(:,:,:),RB(:,:,:)
+ real(real_type),allocatable :: ru_(:,:,:),rv_(:,:,:),rw_(:,:,:),rb_(:,:,:)
  
+ allocate( RU(fstart(1):fend(1),fstart(2):fend(2),fstart(3):fend(3)) ); RU = 0.
+ allocate( RV(fstart(1):fend(1),fstart(2):fend(2),fstart(3):fend(3)) ); RV = 0.
+ allocate( RW(fstart(1):fend(1),fstart(2):fend(2),fstart(3):fend(3)) ); RW = 0.
+ allocate( RB(fstart(1):fend(1),fstart(2):fend(2),fstart(3):fend(3)) ); RB = 0.
+ allocate( ru_(is_pe-onx:ie_pe+onx,js_pe-onx:je_pe+onx,ks_pe-onx:ke_pe+onx) ); ru_ = 0.
+ allocate( rv_(is_pe-onx:ie_pe+onx,js_pe-onx:je_pe+onx,ks_pe-onx:ke_pe+onx) ); rv_ = 0.
+ allocate( rw_(is_pe-onx:ie_pe+onx,js_pe-onx:je_pe+onx,ks_pe-onx:ke_pe+onx) ); rw_ = 0.
+ allocate( rb_(is_pe-onx:ie_pe+onx,js_pe-onx:je_pe+onx,ks_pe-onx:ke_pe+onx) ); rb_ = 0.
+
  call forward_transform(u,v,w,b,US,VS,WS,BS)
  do k=fstart(3),fend(3)
    do j=fstart(2),fend(2)
     do i=fstart(1),fend(1)  
+      ! the state represented by all three modes, for the part of b without a mode
+      do n=-1,1
+        s = n
+        call vec_q(kx(i),ky(j),kz(k),s,qx,qy,qz,qb)
+        call vec_p(kx(i),ky(j),kz(k),s,px,py,pz,pb)
+        g = px*US(i,j,k) + py*VS(i,j,k) + pz*WS(i,j,k) + pb*BS(i,j,k)
+        RU(i,j,k) = RU(i,j,k) + g*qx; RV(i,j,k) = RV(i,j,k) + g*qy
+        RW(i,j,k) = RW(i,j,k) + g*qz; RB(i,j,k) = RB(i,j,k) + g*qb
+      enddo
       call vec_q(kx(i),ky(j),kz(k),0d0,qx,qy,qz,qb)
       call vec_p(kx(i),ky(j),kz(k),0d0,px,py,pz,pb)    
       g0 = px*US(i,j,k) + py*VS(i,j,k) + pz*WS(i,j,k) + pb*BS(i,j,k)
@@ -129,7 +151,35 @@ subroutine diag_balance_zero_order
    enddo
  enddo 
  call backward_transform(US,VS,WS,BS,u0,v0,w0,b0)
+ ! the part of b that no mode represents (the horizontal mean of b, the vertical
+ ! checkerboard of b with the rigid lids) has no dynamics, it is added to the zero order
+ call backward_transform(RU,RV,RW,RB,ru_,rv_,rw_,rb_)
+ b0 = b0 + b - rb_
+ deallocate(RU,RV,RW,RB,ru_,rv_,rw_,rb_)
 end subroutine diag_balance_zero_order
+
+
+subroutine diag_balance_set_cut
+ ! wave modes are slaved only where the vertical Froude number Ro u_rms |kz|/N0 < 1,
+ ! u_rms is the rms horizontal velocity of the geostrophic mode u0, v0
+ use main_module
+ use module_diag_balance
+ implicit none
+ include "mpif.h"
+ integer :: ierr
+ real(real_type) :: fxa(2),fxb(2)
+ if (.not. enable_diag_balance_cut) return
+ fxa(1) = sum( u0(is_pe:ie_pe,js_pe:je_pe,ks_pe:ke_pe)**2 + v0(is_pe:ie_pe,js_pe:je_pe,ks_pe:ke_pe)**2 )
+ fxa(2) = (ie_pe-is_pe+1)*(je_pe-js_pe+1)*(ke_pe-ks_pe+1)
+ call mpi_allreduce(fxa,fxb,2,mpi_real8,mpi_sum,mpi_comm_world,ierr)
+ if (fxb(1)>0.) then
+   diag_balance_kz_cut = N0/(Ro*sqrt(fxb(1)/fxb(2)))
+ else
+   diag_balance_kz_cut = -1.
+ endif
+ if (my_pe==0) print*,' balance: wave modes slaved for |kz| < ',diag_balance_kz_cut, &
+                      ', ',count(abs(kz)<diag_balance_kz_cut),' of ',nz,' vertical wavenumbers'
+end subroutine diag_balance_set_cut
 
 
 subroutine diag_balance_first_order
@@ -517,8 +567,12 @@ subroutine model_nonlin(u_in,v_in,w_in,b_in,u_out,v_out,w_out,b_out)
  u = u_loc;v = v_loc ; w = w_loc; b = b_loc 
  call forward_transform(du_loc,dv_loc,dw_loc,db_loc,u_out,v_out,w_out,b_out)
  
- if (enable_diag_balance_filter) then
-  fxa = abs(kz(nz/2+1+diag_balance_filter_width)) !was 5
+ if (enable_diag_balance_filter .or. (enable_diag_balance_cut .and. diag_balance_kz_cut>0.)) then
+  if (enable_diag_balance_cut) then
+   fxa = diag_balance_kz_cut
+  else
+   fxa = abs(kz(nz/2+1+diag_balance_filter_width)) !was 5
+  endif
   do k=fstart(3),fend(3)
    do j=fstart(2),fend(2)
     do i=fstart(1),fend(1)  
